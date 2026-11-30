@@ -61,6 +61,8 @@ firebase functions:secrets:set SERPAPI_KEY
 firebase deploy --only functions,hosting
 ```
 
+If the review page reports "internal [0]" and a function URL answers 403 Forbidden, an organization policy is blocking public access. Turn off Cloud Run's sign-in check for that service (App Check still guards every call): `gcloud run services update check-claim --region=us-central1 --no-invoker-iam-check` (use `price-lines` for the pricing function).
+
 **Tests**: `python -m pytest -q tests` (Python) and `npm --prefix web test` (web). Pricing tests replay recorded search answers, so they use no searches.
 
 ## Built during #BuildHybridAI, and what was reused

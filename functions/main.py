@@ -11,10 +11,13 @@ uses a debug token registered in the Firebase console.
 pol/ is copied in by scripts/sync_functions.py before each deploy (see the
 predeploy step in firebase.json), so the deployed code is the tested code.
 
-Both functions declare invoker="public" so the browser can reach them; App Check,
-not IAM, decides who gets an answer. Never change access in the Cloud Run
-console: a console edit drops that setting, and the next deploy that skips an
-unchanged function will not put it back.
+Both functions declare invoker="public", but this project's Google Workspace
+organization blocks public "allUsers" access by policy, so that setting can fail
+silently. If the review page reports "internal [0]" and the function URL answers
+403 Forbidden, turn off Cloud Run's sign-in check for that service (App Check
+still guards every call), in Cloud Shell:
+
+    gcloud run services update check-claim --region=us-central1 --no-invoker-iam-check --project=proof-of-loss
 """
 
 from firebase_admin import initialize_app
