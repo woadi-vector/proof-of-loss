@@ -100,3 +100,40 @@ def test_review_keeps_only_listings_marked_use(tmp_path):
     rev.write_text("line,url,use,reason\n1,https://a,yes,same model\n1,https://b,no,wrong size\n", encoding="utf-8")
     got = load_comps(comps, load_review(rev))
     assert [c.url for c in got["1"]] == ["https://a"] and "2" not in got, "unreviewed listings stay out"
+
+
+def test_sales_tax_is_added_as_its_own_columns(tmp_path):
+    e = json.loads((FIX / "expected.json").read_text(encoding="utf-8"))
+    claim = load_claim(FIX / "lines.csv", stated_total=e["statedTotalCad"], as_of=AS_OF)
+    reg = load_photo_report(FIX / "photo_report.csv")
+    load_documents(FIX / "documents.csv", register=reg)
+    support = claim_support([il.line for il in claim.lines], reg)
+    comps = load_comps(comps_file(tmp_path, claim.lines[0].line.line_id))
+    wb = build_rows(claim, reg, support, comps, as_of=AS_OF, tax_rate=0.13, tax_label="HST")
+    cols = wb.inventory_columns()
+    assert cols[-2:] == ["HST on replacement, each", "Replacement cost each with HST"]
+    row = wb.inventory[0]
+    assert len(row) == len(cols)
+    assert row[9] == 1050.0, "the listing average itself stays before tax"
+    assert row[-2] == 136.5 and row[-1] == 1186.5
+    assert wb.inventory[1][-1] == "", "no listings, no taxed figure"
+    s = dict((r[0], r[1]) for r in wb.summary)
+    assert s["Replacement cost with HST (13%), priced lines only"] == 1186.5
+    path = write_xlsx(wb, tmp_path / "taxed.xlsx")
+    ws = load_workbook(path)["Inventory"]
+    assert ws.cell(1, len(cols)).value == "Replacement cost each with HST"
+
+
+def test_readable_layout_puts_the_summary_first(tmp_path):
+    from pol.readable import write_readable_xlsx
+    _, claim, wb, first = build(tmp_path)
+    path = write_readable_xlsx(wb, tmp_path / "readable.xlsx", "Contents claim", "Tester")
+    book = load_workbook(path)
+    assert book.sheetnames == ["Summary", "Claim", "Price sources", "Evidence", "Line notes"]
+    cl = book["Claim"]
+    assert cl.max_row == len(claim.lines) + 2, "header, one row per line, total"
+    assert cl.cell(len(claim.lines) + 2, 4).value == f"=SUM(D2:D{len(claim.lines) + 1})"
+    assert cl.cell(2, 5).value == 1050.0 and cl.cell(2, 6).value == "2 store listings"
+    ps = book["Price sources"]
+    assert {ps.cell(r, 5).hyperlink.target for r in (2, 3)} == {"https://example.com/a", "https://example.com/b"}
+    assert book["Summary"]["B2"].value == "Contents claim"

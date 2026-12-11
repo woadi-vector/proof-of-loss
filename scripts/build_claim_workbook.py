@@ -41,6 +41,13 @@ def main() -> None:
     ap.add_argument("--region", default="CA")
     ap.add_argument("--high-value", type=float, default=HIGH_VALUE,
                     help="per-unit amount at which ownership needs a document, not a photo")
+    ap.add_argument("--tax-rate", type=float, default=0.0,
+                    help="sales tax added to replacement cost as its own columns, e.g. 0.13 for Ontario HST")
+    ap.add_argument("--tax-label", default="tax", help="name of the tax, e.g. HST")
+    ap.add_argument("--readable", action="store_true",
+                    help="also write claim_workbook_readable.xlsx: summary first, short claim table, sources apart")
+    ap.add_argument("--title", default="Contents claim", help="title on the readable summary")
+    ap.add_argument("--prepared-by", default="", help="name on the readable summary")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
 
@@ -52,7 +59,7 @@ def main() -> None:
         load_documents(a.docs, a.docs_dir, reg)
     support = claim_support([il.line for il in claim.lines], reg, a.high_value)
     comps = load_comps(a.comps, load_review(a.review) if a.review else None) if a.comps else {}
-    wb = build_rows(claim, reg, support, comps, a.currency, a.region)
+    wb = build_rows(claim, reg, support, comps, a.currency, a.region, tax_rate=a.tax_rate, tax_label=a.tax_label)
     x = write_xlsx(wb, a.out / "claim_workbook.xlsx", a.currency)
     write_csv(wb, a.out)
 
@@ -62,6 +69,9 @@ def main() -> None:
     if reg.issues:
         print(f"evidence issues: {len(reg.issues)} (first: {reg.issues[0].ref}: {reg.issues[0].message})")
     print(f"written: {x}")
+    if a.readable:
+        from pol.readable import write_readable_xlsx
+        print(f"written: {write_readable_xlsx(wb, a.out / 'claim_workbook_readable.xlsx', a.title, a.prepared_by)}")
 
 
 if __name__ == "__main__":

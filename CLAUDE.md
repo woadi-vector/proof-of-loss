@@ -93,6 +93,12 @@ Modules: `pol/api.py` (Meta client, usage log), `pol/prompts.py`, `pol/photos.py
 3. UI: photo grid, item cards with proof crops side by side, inventory table with totals, CSV export.
 4. Demo video script and recording; README results section; submission text; X post.
 
+## Claim workbooks for people outside the work
+
+`docs/spreadsheet-deliverables.md` holds Jason's standing conditions for any claim or report workbook a stranger opens (adjuster, customer, reviewer): Summary first on one screen, one row per item, units in every header, worded status with soft colour, labelled totals, links that name their store, print setup on every sheet, and the six checks to report before calling a build done. Follow it for every build and edit.
+
+`scripts/build_claim_workbook.py --readable` writes `claim_workbook_readable.xlsx` (`pol/readable.py`): Summary, Claim, Price sources, Evidence, Line notes. `--tax-rate 0.13 --tax-label HST` adds sales tax to replacement prices as its own columns, never into the listing prices; claimed amounts stay as the claimant listed them. Known gaps against the conditions file, not yet fixed in code: links read "Open"; no page-number footers, repeated header rows or landscape fit on every sheet; no "who opens this and what they decide" subtitle; no replacement line total beside the per-unit price for Qty above 1; the priced, receipt and not-priced counts are not on the Summary; working remarks from the evidence register reach the Evidence sheet; and per-line import flags (no brand, no quantity, no year) crowd the top of Line notes.
+
 ## Writing style for anything Jason reads or publishes
 
 No em dashes or en dashes; use commas, colons, semicolons, parentheses or separate sentences. Avoid stock AI vocabulary (delve, leverage, seamless, robust as decoration, crucial, pivotal, unlock, elevate, landscape, navigate, testament, tapestry). No "not just X, it's Y" constructions, no summary closers. Commit as `Jason Wold <281243501+woadi-vector@users.noreply.github.com>`.
