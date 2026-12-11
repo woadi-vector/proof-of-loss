@@ -2,38 +2,52 @@
 
 The detailed layout (export.write_xlsx) puts every field and every flag on one
 wide Inventory sheet. That suits an audit and tires everyone else. This layout
-answers the reader's questions in order, one sheet each:
+follows docs/spreadsheet-deliverables.md and answers the reader's questions in
+order, one sheet each:
 
-  * Summary: what is claimed, how much of it is backed, how to read the rest
-  * Claim: one short row per item: amount, replacement price, proof status,
-    what backs it, what is still needed
+  * Summary: who it is for, what is claimed, how much is priced and backed,
+    how to read the rest; one screen, no scrolling
+  * Claim: one short row per item: line total claimed, replacement price each
+    and for the line, how it is priced, worded proof status, what backs it,
+    what is still needed
   * Price sources: every listing behind every replacement price, with a link
+    that names its store
   * Evidence: every document and photo, and the items it supports
-  * Line notes: the full notes per line, for an adjuster checking the work
+  * Line notes: the review notes per line, for an adjuster checking the work
 
-Rules kept from export.py: no price without its listings (the Price sources
-sheet lists them), totals are formulas, and nothing is dropped, only moved.
+Working remarks (how a file was handled, chat history) stay out: the
+detailed workbook keeps them. Totals and counts are formulas. Nothing about
+a price is dropped: each listing keeps its link and how its price was read.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from .export import Workbook
 
 FONT = "Arial"
+TITLE, BODY, SMALL = 16, 10, 9
 INK = "1F2933"
 MUTED = "616E7C"
 RULE = "D9DEE4"
 HEAD_FILL = "1F3A5F"
 BAND = "F5F7FA"
-STATUS_STYLE = {  # label, fill, text
+STATUS_STYLE = {  # label, pale fill, dark text
     "supported": ("Supported", "DCEFE2", "1E6B3A"),
     "partial": ("Partly supported", "FCEFD2", "7A5200"),
     "unsupported": ("Not yet supported", "F9DEDC", "8A1C14"),
 }
 DOC_WORDS = {"order_confirmation": "order", "invoice": "invoice", "receipt": "receipt",
              "gift_letter": "gift letter", "statement": "statement", "appraisal": "appraisal"}
+NOT_PRICED, ON_RECEIPT = "Not priced yet", "Receipt on file"
+# import flags that land on nearly every line of a sparse list; said once, not per row
+LIST_WIDE = {"no brand given": "no brand",
+             "no quantity given; counted as 1": "no quantity (counted as 1)",
+             "no purchase year or age given": "no purchase year"}
+DEFAULT_AUDIENCE = ("For the insurance adjuster reviewing this contents claim: what was lost, what each item "
+                    "costs to replace today, and the proof behind each one.")
 
 
 def _need(missing: list[str]) -> str:
@@ -68,13 +82,35 @@ def _price_basis(d: dict) -> str:
     n = len(d["sources"])
     if n:
         return f"{n} store listing" + ("s" if n != 1 else "")
-    if d["value"]:
-        return "Receipt on file"
-    return "Not priced yet"
+    return ON_RECEIPT if d["value"] else NOT_PRICED
+
+
+def _how_read(note: str) -> str:
+    n = (note or "").lower()
+    if "page not opened" in n:
+        return "Search result; store page not yet opened"
+    if "store page" in n:
+        return "Store page"
+    if "google shopping" in n:
+        return "Google Shopping listing"
+    return "Store listing"
+
+
+def _evidence_text(e: dict) -> str:
+    """What a document or photo is, without the filing remarks that follow it."""
+    text = (e["note"] or e["file"]).split(";")[0].strip()
+    text = re.sub(r"\s*\((?:file|scan)[^)]*\)", "", text)       # file-handling asides
+    if e["kind"] == "photo":
+        text = f"{e['file']}: {text}"
+    return text
+
+
+def _ref_num(line_id: str):
+    return int(line_id) if str(line_id).isdigit() else line_id
 
 
 def write_readable_xlsx(wb: Workbook, path: Path, title: str = "Contents claim",
-                        prepared_by: str = "") -> Path:
+                        prepared_by: str = "", audience: str = DEFAULT_AUDIENCE) -> Path:
     from openpyxl import Workbook as XL
     from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
     from openpyxl.utils import get_column_letter
@@ -88,27 +124,41 @@ def write_readable_xlsx(wb: Workbook, path: Path, title: str = "Contents claim",
     plain = '#,##0.00'
     rule = Side(style="thin", color=RULE)
 
-    def font(size=10, bold=False, color=INK, italic=False):
-        return Font(name=FONT, size=size, bold=bold, color=color, italic=italic)
+    def font(size=BODY, bold=False, color=INK, italic=False, underline=None):
+        return Font(name=FONT, size=size, bold=bold, color=color, italic=italic, underline=underline)
 
-    def header_row(ws, row, labels, widths):
+    def header_row(ws, labels, widths):
         for i, (lab, w) in enumerate(zip(labels, widths), 1):
-            c = ws.cell(row, i, lab)
-            c.font = font(10, True, "FFFFFF")
+            c = ws.cell(1, i, lab)
+            c.font = font(BODY, True, "FFFFFF")
             c.fill = PatternFill("solid", fgColor=HEAD_FILL)
             c.alignment = Alignment(vertical="center", wrap_text=True)
             ws.column_dimensions[get_column_letter(i)].width = w
-        ws.row_dimensions[row].height = 44
+        ws.row_dimensions[1].height = 44
+        ws.freeze_panes = "C2" if len(labels) > 4 else "B2"
+        ws.print_title_rows = "1:1"
 
-    def body(ws, first, last, ncols, wrap_cols=()):
-        for r in range(first, last + 1):
+    def body(ws, last, ncols, wrap_cols=(), right_cols=()):
+        for r in range(2, last + 1):
             for col in range(1, ncols + 1):
                 c = ws.cell(r, col)
                 c.font = font()
                 c.border = Border(bottom=rule)
-                c.alignment = Alignment(vertical="top", wrap_text=col in wrap_cols)
-                if (r - first) % 2 == 1:
+                c.alignment = Alignment(vertical="top", wrap_text=col in wrap_cols,
+                                        horizontal="right" if col in right_cols else "left")
+                if r % 2 == 1:
                     c.fill = PatternFill("solid", fgColor=BAND)
+
+    def printing(ws):
+        ws.page_setup.orientation = "landscape"
+        ws.page_setup.fitToWidth = 1
+        ws.page_setup.fitToHeight = 0
+        ws.sheet_properties.pageSetUpPr.fitToPage = True
+        ws.page_margins.left = ws.page_margins.right = 0.4
+        ws.oddFooter.left.text = f"{title}: {ws.title}"
+        ws.oddFooter.right.text = "Page &P of &N"
+        ws.oddFooter.left.size = ws.oddFooter.right.size = SMALL
+        ws.sheet_view.showGridLines = False
 
     x = XL()
     doc_types = {e["ref"]: e["type"] for e in (wb.evidence or []) if e["kind"] == "document"}
@@ -116,195 +166,214 @@ def write_readable_xlsx(wb: Workbook, path: Path, title: str = "Contents claim",
     # ---- Claim -------------------------------------------------------------
     cl = x.active
     cl.title = "Claim"
-    price_head = f"Replacement price each, with {tax_label}" if tax else "Replacement price each"
-    price_head += f" ({cur})"
-    labels = ["#", "Item", "Qty", f"Claimed ({cur})", price_head, "Priced from", "Proof", "What backs it",
-              "Still needed"]
-    widths = [6, 44, 6, 14, 18, 17, 18, 24, 30]
-    header_row(cl, 1, labels, widths)
+    with_tax = f", with {tax_label}" if tax else ""
+    labels = ["#", "Item (claimant's wording)", "Qty", f"Claimed, line total ({cur})",
+              f"Replacement price each{with_tax} ({cur})", f"Replacement total, qty x each ({cur})",
+              "Priced from", "Proof", "What backs it", "Still needed"]
+    widths = [6, 40, 6, 16, 18, 18, 17, 18, 24, 30]
+    header_row(cl, labels, widths)
     for i, d in enumerate(wb.details, 2):
         rc = d["replacement_each"]
-        price = round(rc * (1 + tax), 2) if rc is not None else None
+        basis = _price_basis(d)
         st = STATUS_STYLE.get(d["status"], (d["status"], "FFFFFF", INK))
         item = d["item"] + (f" ({d['brand']})" if d["brand"] and d["brand"].lower() not in d["item"].lower() else "")
-        row = [int(d["line"]) if str(d["line"]).isdigit() else d["line"], item, d["qty"],
-               d["claimed_total"] if d["claimed_total"] != "" else None, price, _price_basis(d), st[0],
-               _backs(d, doc_types), _need(d["missing"]) if d["status"] != "supported" else ""]
+        row = [_ref_num(d["line"]), item, d["qty"],
+               d["claimed_total"] if d["claimed_total"] != "" else NOT_PRICED,
+               round(rc * (1 + tax), 2) if rc is not None else basis,
+               f'=IF(ISNUMBER(E{i}),C{i}*E{i},E{i})', basis, st[0], _backs(d, doc_types),
+               _need(d["missing"]) if d["status"] != "supported" else "Nothing"]
         for col, v in enumerate(row, 1):
             cl.cell(i, col, v)
     last = len(wb.details) + 1
-    body(cl, 2, last, len(labels), wrap_cols=(2, 8, 9))
+    body(cl, last, len(labels), wrap_cols=(2, 9, 10), right_cols=(1, 3, 4, 5, 6))
     for r in range(2, last + 1):
-        for col in (4, 5):
-            cl.cell(r, col).number_format = plain
-        cl.cell(r, 6).alignment = Alignment(horizontal="left", vertical="top", indent=1)
+        for col in (4, 5, 6):
+            c = cl.cell(r, col)
+            c.number_format = plain
+            if isinstance(c.value, str) and not c.value.startswith("="):
+                c.alignment = Alignment(horizontal="left", vertical="top", indent=1)
+                c.font = font(BODY, color=MUTED)
         cl.cell(r, 3).alignment = Alignment(horizontal="center", vertical="top")
-        st = next((v for v in STATUS_STYLE.values() if v[0] == cl.cell(r, 7).value), None)
+        cl.cell(r, 7).alignment = Alignment(horizontal="left", vertical="top", indent=1)
+        st = next((v for v in STATUS_STYLE.values() if v[0] == cl.cell(r, 8).value), None)
         if st:
-            cl.cell(r, 7).fill = PatternFill("solid", fgColor=st[1])
-            cl.cell(r, 7).font = font(10, True, st[2])
+            cl.cell(r, 8).fill = PatternFill("solid", fgColor=st[1])
+            cl.cell(r, 8).font = font(BODY, True, st[2])
     tot = last + 1
-    cl.cell(tot, 2, "Total claimed").font = font(11, True)
-    cl.cell(tot, 4, f"=SUM(D2:D{last})")
-    cl.cell(tot, 4).number_format = money
-    cl.cell(tot, 4).font = font(11, True)
+    cl.cell(tot, 2, "Total").font = font(BODY, True)
+    for col, letter in ((4, "D"), (6, "F")):
+        c = cl.cell(tot, col, f"=SUM({letter}2:{letter}{last})")
+        c.number_format = plain
+        c.font = font(BODY, True)
+        c.alignment = Alignment(horizontal="right")
     for col in range(1, len(labels) + 1):
         cl.cell(tot, col).border = Border(top=Side(style="medium", color=INK))
-    cl.freeze_panes = "C2"
+    cl.cell(tot + 2, 2, "Item names are as the claimant wrote them, spellings included. "
+                        "Replacement totals count priced items only.").font = font(SMALL, italic=True, color=MUTED)
     cl.auto_filter.ref = f"A1:{get_column_letter(len(labels))}{last}"
-    cl.sheet_view.showGridLines = False
-    cl.page_setup.orientation = "landscape"
-    cl.page_setup.fitToWidth = 1
-    cl.page_setup.fitToHeight = 0
-    cl.sheet_properties.pageSetUpPr.fitToPage = True
-    cl.print_title_rows = "1:1"
+    printing(cl)
 
     # ---- Price sources -----------------------------------------------------
     ps = x.create_sheet("Price sources")
-    p_labels = ["#", "Item", "Store", "Price", "Link", "Note"]
-    header_row(ps, 1, p_labels, [6, 34, 22, 14, 12, 60])
+    p_labels = ["#", "Item", "Store", f"Price, before {tax_label} ({cur})" if tax else f"Price ({cur})",
+                "Link", "Listing", "How the price was read"]
+    header_row(ps, p_labels, [6, 34, 22, 16, 30, 50, 26])
     r = 2
     for d in wb.details:
         for c in d["sources"]:
-            ps.cell(r, 1, int(d["line"]) if str(d["line"]).isdigit() else d["line"])
-            ps.cell(r, 2, d["item"])
-            ps.cell(r, 3, c.source)
-            ps.cell(r, 4, c.price)
-            link = ps.cell(r, 5, "Open")
-            link.hyperlink = c.url
-            ps.cell(r, 6, c.note or c.title)
+            vals = [_ref_num(d["line"]), d["item"], c.source, c.price, f"View at {c.source}",
+                    c.title or "", _how_read(c.note)]
+            for col, v in enumerate(vals, 1):
+                ps.cell(r, col, v)
+            ps.cell(r, 5).hyperlink = c.url
             r += 1
-    body(ps, 2, r - 1, len(p_labels), wrap_cols=(2, 6))
-    for rr in range(2, r):
-        ps.cell(rr, 4).number_format = money
-        ps.cell(rr, 5).font = font(10, False, "1F5FBF")
-        ps.cell(rr, 5).font = Font(name=FONT, size=10, color="1F5FBF", underline="single")
-    note_row = r + 1
-    ps.cell(note_row, 1, f"Prices are before {tax_label}; the Claim sheet adds it." if tax
-            else "Prices are as each store listed them.").font = font(9, italic=True, color=MUTED)
-    ps.freeze_panes = "C2"
-    ps.auto_filter.ref = f"A1:F{max(r - 1, 1)}"
-    ps.sheet_view.showGridLines = False
+    p_last = r - 1
+    body(ps, p_last, len(p_labels), wrap_cols=(2, 5, 6, 7), right_cols=(1, 4))
+    for rr in range(2, p_last + 1):
+        ps.cell(rr, 4).number_format = plain
+        ps.cell(rr, 5).font = font(BODY, color="1F5FBF", underline="single")
+    ps.cell(p_last + 2, 2, (f"Prices are before {tax_label}; the Claim sheet adds it. " if tax else "") +
+            "A replacement price is the average of its listings.").font = font(SMALL, italic=True, color=MUTED)
+    ps.auto_filter.ref = f"A1:G{max(p_last, 1)}"
+    printing(ps)
 
     # ---- Evidence ----------------------------------------------------------
     ev = x.create_sheet("Evidence")
     e_labels = ["Ref", "Kind", "What it is", "Shows", "Items it supports"]
-    header_row(ev, 1, e_labels, [12, 14, 70, 18, 26])
+    header_row(ev, e_labels, [12, 14, 60, 18, 24])
     rows = sorted(wb.evidence or [], key=lambda e: (e["kind"] != "document", e["ref"]))
     for i, e in enumerate(rows, 2):
         kind = DOC_WORDS.get(e["type"], e["type"].replace("_", " ")).capitalize() if e["kind"] == "document" \
             else "Photo"
         ref = e["ref"] if e["kind"] == "document" else e["ref"].split("#")[-1]
-        what = e["note"] or e["file"]
-        if e["kind"] == "photo":
-            what = f"{e['file']}: {what}"
-        shows = ", ".join(p for p in e["proves"]) .replace("presence", "it was there")
-        items = ", ".join(e["lines"])
-        for col, v in enumerate([ref, kind, what, shows, items], 1):
+        shows = ", ".join("that it was there" if p == "presence" else p for p in e["proves"])
+        for col, v in enumerate([ref, kind, _evidence_text(e), shows, ", ".join(e["lines"])], 1):
             ev.cell(i, col, v)
-    body(ev, 2, len(rows) + 1, len(e_labels), wrap_cols=(3, 5))
-    ev.freeze_panes = "B2"
-    ev.sheet_view.showGridLines = False
+    body(ev, len(rows) + 1, len(e_labels), wrap_cols=(3, 5))
+    printing(ev)
 
     # ---- Line notes --------------------------------------------------------
     ln = x.create_sheet("Line notes")
-    header_row(ln, 1, ["#", "Item", "Notes from the review"], [6, 40, 110])
+    header_row(ln, ["#", "Item", "Notes from the review"], [6, 40, 60])
+    wide = {k: 0 for k in LIST_WIDE}
     for i, d in enumerate(wb.details, 2):
-        ln.cell(i, 1, int(d["line"]) if str(d["line"]).isdigit() else d["line"])
+        keep = []
+        for n in d["notes"]:
+            if n in LIST_WIDE:
+                wide[n] += 1
+            else:
+                keep.append(n)
+        ln.cell(i, 1, _ref_num(d["line"]))
         ln.cell(i, 2, d["item"])
-        ln.cell(i, 3, "\n".join(n for n in d["notes"]))
-    body(ln, 2, len(wb.details) + 1, 3, wrap_cols=(2, 3))
-    ln.freeze_panes = "C2"
-    ln.sheet_view.showGridLines = False
+        ln.cell(i, 3, "\n".join(keep) or "No notes")
+    n_last = len(wb.details) + 1
+    body(ln, n_last, 3, wrap_cols=(2, 3), right_cols=(1,))
+    said = [f"{LIST_WIDE[k]} on {v} items" for k, v in wide.items() if v]
+    if said:
+        ln.cell(n_last + 2, 2, "Not repeated on each row: the original list gave " + "; ".join(said) + "."
+                ).font = font(SMALL, italic=True, color=MUTED)
+        ln.merge_cells(start_row=n_last + 2, start_column=2, end_row=n_last + 2, end_column=3)
+        ln.cell(n_last + 2, 2).alignment = Alignment(wrap_text=True, vertical="top")
+        ln.row_dimensions[n_last + 2].height = 26
+    printing(ln)
 
     # ---- Summary (first) ---------------------------------------------------
     sm = x.create_sheet("Summary", 0)
-    sm.sheet_view.showGridLines = False
-    sm.column_dimensions["A"].width = 3
-    sm.column_dimensions["B"].width = 46
-    sm.column_dimensions["C"].width = 24
-    sm.column_dimensions["D"].width = 50
+    for col, w in (("A", 3), ("B", 40), ("C", 22), ("D", 58)):
+        sm.column_dimensions[col].width = w
     sm["B2"] = title
-    sm["B2"].font = font(18, True)
+    sm["B2"].font = font(TITLE, True)
+    sm["B3"] = audience
+    sm["B3"].font = font(BODY)
+    sm.merge_cells("B3:D3")
+    sm["B3"].alignment = Alignment(wrap_text=True, vertical="top")
+    sm.row_dimensions[3].height = 28
     as_of = facts.get("as_of")
-    sm["B3"] = ("Prepared " + as_of.strftime("%B %d, %Y").replace(" 0", " ") if as_of else "") + \
+    sm["B4"] = ("Prepared " + as_of.strftime("%B %d, %Y").replace(" 0", " ") if as_of else "Prepared") + \
         (f" by {prepared_by}" if prepared_by else "")
-    sm["B3"].font = font(10, color=MUTED)
+    sm["B4"].font = font(SMALL, color=MUTED)
 
-    def figure(row, label, formula, fmt, note=""):
-        sm.cell(row, 2, label).font = font(11, color=MUTED)
-        sm.cell(row, 2).alignment = Alignment(vertical="center")
+    def figure(row, label, formula, fmt, note="", big=False):
+        sm.cell(row, 2, label).font = font(BODY, color=MUTED)
+        sm.cell(row, 2).alignment = Alignment(vertical="center", wrap_text=True)
         c = sm.cell(row, 3, formula)
-        c.font = font(16, True)
+        c.font = font(TITLE if big else BODY, True)
         c.number_format = fmt
         c.alignment = Alignment(horizontal="right", vertical="center")
         if note:
-            sm.cell(row, 4, note).font = font(9, italic=True, color=MUTED)
+            sm.cell(row, 4, note).font = font(SMALL, italic=True, color=MUTED)
             sm.cell(row, 4).alignment = Alignment(wrap_text=True, vertical="center")
-        sm.row_dimensions[row].height = 28
+        sm.row_dimensions[row].height = 30 if big else 24
 
-    rng = f"Claim!$G$2:$G${last}"
-    figure(5, "Total claimed", f"=Claim!D{tot}", money)
-    figure(6, "Items", f"=COUNTA(Claim!$B$2:$B${last})", "0")
-    figure(7, f"Replacement price{' with ' + tax_label if tax else ''}, priced items",
-           f"=SUMPRODUCT(Claim!$C$2:$C${last},Claim!$E$2:$E${last})", money,
-           "What the same or similar items cost new today, from the store listings on the Price sources sheet.")
+    rng_status = f"Claim!$H$2:$H${last}"
+    rng_basis = f"Claim!$G$2:$G${last}"
+    figure(6, "Total claimed", f"=Claim!D{tot}", money, big=True)
+    figure(7, "Items", f"=COUNTA(Claim!$B$2:$B${last})", "0")
+    figure(8, f"Replacement cost of priced items{', with ' + tax_label if tax else ''}", f"=Claim!F{tot}", money,
+           "What the same or similar items cost new today, from the listings on the Price sources sheet.")
+    figure(9, "How items are priced",
+           f'=COUNTIF({rng_basis},"*listing*")&" of "&COUNTA(Claim!$B$2:$B${last})&" from store listings; "'
+           f'&COUNTIF({rng_basis},"{ON_RECEIPT}")&" by receipt; "&COUNTIF({rng_basis},"{NOT_PRICED}")&" not priced"',
+           "@")
+    sm.merge_cells("C9:D9")
+    sm["C9"].alignment = Alignment(horizontal="left", vertical="center")
     stated = facts.get("stated_total")
     if stated is not None:
-        figure(8, "Original list total", stated, money,
-               "The total on the claimant's first list. Items added and corrected during review account for the difference.")
+        figure(10, "Original list total", stated, money,
+               "The total on the claimant's first list. Items added and corrected during review make up the difference.")
 
-    sm.cell(10, 2, "How well each item is backed").font = font(12, True)
-    srow = 11
+    sm.cell(12, 2, "How well each item is backed").font = font(BODY, True)
+    srow = 13
     for key in ("supported", "partial", "unsupported"):
         lab, fill, color = STATUS_STYLE[key]
         c = sm.cell(srow, 2, lab)
         c.fill = PatternFill("solid", fgColor=fill)
-        c.font = font(11, True, color)
-        n = sm.cell(srow, 3, f'=COUNTIF({rng},"{lab}")')
-        n.font = font(11, True)
+        c.font = font(BODY, True, color)
+        n = sm.cell(srow, 3, f'=COUNTIF({rng_status},"{lab}")')
         n.number_format = '0 "items"'
         n.alignment = Alignment(horizontal="right")
-        amt = sm.cell(srow, 4, f'=SUMIF({rng},"{lab}",Claim!$D$2:$D${last})')
+        n.font = font(BODY, True)
+        amt = sm.cell(srow, 4, f'=SUMIF({rng_status},"{lab}",Claim!$D$2:$D${last})')
         amt.number_format = money
-        amt.font = font(11)
+        amt.font = font(BODY)
+        amt.alignment = Alignment(horizontal="left")
         srow += 1
-    sm.cell(srow, 2, "Supported: proof of ownership and of price. Partly supported: one of the two. "
-                     "Not yet supported: neither. The Claim sheet says what each item still needs."
-            ).font = font(9, italic=True, color=MUTED)
+    sm.cell(srow, 2, "Supported means proof of ownership and of price; partly supported, one of the two; not yet "
+                     f"supported, neither. A photo proves ownership for items under {cur} 1,000 each; above that "
+                     "it takes a receipt, statement or gift letter. Every price needs a document."
+            ).font = font(SMALL, italic=True, color=MUTED)
     sm.merge_cells(start_row=srow, start_column=2, end_row=srow, end_column=4)
-    sm.cell(srow, 2).alignment = Alignment(wrap_text=True)
-    sm.row_dimensions[srow].height = 28
+    sm.cell(srow, 2).alignment = Alignment(wrap_text=True, vertical="top")
+    sm.row_dimensions[srow].height = 26
 
     r = srow + 2
-    sm.cell(r, 2, "How to read this workbook").font = font(12, True)
+    sm.cell(r, 2, "How to read this workbook").font = font(BODY, True)
     guide = [
         ("Claim", "One row per item: what is claimed, what it costs to replace, and how it is backed."),
         ("Price sources", "Every store listing behind every replacement price, with a link to check it."),
         ("Evidence", "Every receipt, letter and photo, and the items each one supports."),
-        ("Line notes", "The full review notes for each item, for anyone checking the work line by line."),
+        ("Line notes", "The review notes for each item, for anyone checking the work line by line."),
     ]
     for name, text in guide:
         r += 1
-        sm.cell(r, 2, name).font = font(10, True)
-        sm.cell(r, 2).alignment = Alignment(vertical="center")
-        sm.cell(r, 3, text).font = font(10)
+        sm.cell(r, 2, name).font = font(BODY, True)
+        sm.cell(r, 3, text).font = font(BODY)
         sm.merge_cells(start_row=r, start_column=3, end_row=r, end_column=4)
-        sm.cell(r, 3).alignment = Alignment(wrap_text=True, vertical="center")
-        sm.row_dimensions[r].height = 20
+        sm.cell(r, 3).alignment = Alignment(vertical="center")
     if tax:
         r += 2
-        sm.cell(r, 2, f"About {tax_label}").font = font(12, True)
+        sm.cell(r, 2, f"About {tax_label}").font = font(BODY, True)
         r += 1
         sm.cell(r, 2, f"Store prices are before tax. {tax_label} at {tax * 100:g}% is added to every replacement "
                       "price because tax is part of what a replacement costs. Claimed amounts stay as the "
-                      f"claimant listed them, since some already included tax, except where a line note says "
-                      f"{tax_label} was added.").font = font(10)
+                      "claimant listed them, since some already included tax, except where a line note says "
+                      f"{tax_label} was added.").font = font(BODY)
         sm.merge_cells(start_row=r, start_column=2, end_row=r, end_column=4)
         sm.cell(r, 2).alignment = Alignment(wrap_text=True, vertical="top")
-        sm.row_dimensions[r].height = 44
-    sm.page_setup.fitToWidth = 1
-    sm.sheet_properties.pageSetUpPr.fitToPage = True
+        sm.row_dimensions[r].height = 40
+    printing(sm)
+    sm.print_title_rows = None
+    sm.page_setup.fitToHeight = 1
 
     for ws in x.worksheets:
         ws.sheet_properties.tabColor = HEAD_FILL if ws.title in ("Summary", "Claim") else RULE

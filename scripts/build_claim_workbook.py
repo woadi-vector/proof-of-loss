@@ -48,6 +48,8 @@ def main() -> None:
                     help="also write claim_workbook_readable.xlsx: summary first, short claim table, sources apart")
     ap.add_argument("--title", default="Contents claim", help="title on the readable summary")
     ap.add_argument("--prepared-by", default="", help="name on the readable summary")
+    ap.add_argument("--audience", default=None,
+                    help="one sentence under the title: who opens this workbook and what they decide with it")
     ap.add_argument("--out", type=Path, required=True)
     a = ap.parse_args()
 
@@ -71,7 +73,8 @@ def main() -> None:
     print(f"written: {x}")
     if a.readable:
         from pol.readable import write_readable_xlsx
-        print(f"written: {write_readable_xlsx(wb, a.out / 'claim_workbook_readable.xlsx', a.title, a.prepared_by)}")
+        print(f"written: {write_readable_xlsx(wb, a.out / 'claim_workbook_readable.xlsx', a.title, a.prepared_by,
+                                                   **({'audience': a.audience} if a.audience else {}))}")
 
 
 if __name__ == "__main__":

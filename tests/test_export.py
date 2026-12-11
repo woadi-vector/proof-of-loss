@@ -131,9 +131,24 @@ def test_readable_layout_puts_the_summary_first(tmp_path):
     book = load_workbook(path)
     assert book.sheetnames == ["Summary", "Claim", "Price sources", "Evidence", "Line notes"]
     cl = book["Claim"]
-    assert cl.max_row == len(claim.lines) + 2, "header, one row per line, total"
-    assert cl.cell(len(claim.lines) + 2, 4).value == f"=SUM(D2:D{len(claim.lines) + 1})"
-    assert cl.cell(2, 5).value == 1050.0 and cl.cell(2, 6).value == "2 store listings"
+    n = len(claim.lines)
+    assert cl.cell(n + 2, 2).value == "Total", "header, one row per line, then the total"
+    assert cl.cell(n + 2, 4).value == f"=SUM(D2:D{n + 1})"
+    assert cl.cell(n + 2, 6).value == f"=SUM(F2:F{n + 1})", "replacement line totals are summed too"
+    assert cl.cell(1, 6).value.startswith("Replacement total, qty x each")
+    assert cl.cell(2, 5).value == 1050.0 and cl.cell(2, 6).value == "=IF(ISNUMBER(E2),C2*E2,E2)"
+    assert cl.cell(2, 7).value == "2 store listings"
+    blanks = [cl.cell(r, 5).value for r in range(2, n + 2) if not isinstance(cl.cell(r, 5).value, (int, float))]
+    assert all(v in ("Receipt on file", "Not priced yet") for v in blanks), "no silent gaps"
     ps = book["Price sources"]
     assert {ps.cell(r, 5).hyperlink.target for r in (2, 3)} == {"https://example.com/a", "https://example.com/b"}
-    assert book["Summary"]["B2"].value == "Contents claim"
+    assert all(ps.cell(r, 5).value.startswith("View at ") for r in (2, 3)), "links name their store"
+    sm = book["Summary"]
+    assert sm["B2"].value == "Contents claim" and sm["B3"].value.startswith("For the insurance adjuster")
+    for ws in book.worksheets:
+        assert ws.page_setup.orientation == "landscape" and ws.page_setup.fitToWidth == 1
+        assert "&P" in ws.oddFooter.right.text, f"{ws.title} has no page numbers"
+        if ws.title != "Summary":
+            assert ws.print_title_rows in ("1:1", "$1:$1"), f"{ws.title} does not repeat its header"
+    sizes = {c.font.sz for ws in book.worksheets for row in ws.iter_rows() for c in row if c.value is not None}
+    assert sizes <= {16, 10, 9}, f"three font sizes only, found {sorted(sizes)}"
