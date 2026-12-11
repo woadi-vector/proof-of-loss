@@ -93,6 +93,12 @@ Modules: `pol/api.py` (Meta client, usage log), `pol/prompts.py`, `pol/photos.py
 3. UI: photo grid, item cards with proof crops side by side, inventory table with totals, CSV export.
 4. Demo video script and recording; README results section; submission text; X post.
 
+## Claim workbooks for people outside the work
+
+`docs/spreadsheet-deliverables.md` holds Jason's standing conditions for any claim or report workbook a stranger opens (adjuster, customer, reviewer): Summary first on one screen, one row per item, units in every header, worded status with soft colour, labelled totals, links that name their store, print setup on every sheet, and the six checks to report before calling a build done. Follow it for every build and edit.
+
+`scripts/build_claim_workbook.py --readable` writes `claim_workbook_readable.xlsx` (`pol/readable.py`): Summary, Claim, Price sources, Evidence, Line notes. `--tax-rate 0.13 --tax-label HST` adds sales tax to replacement prices as its own columns, never into the listing prices; claimed amounts stay as the claimant listed them. Brought up to the conditions file (Dec 11): Summary subtitle from `--audience` (who opens it and what they decide), priced / receipt / not-priced counts, claimed line total beside replacement price each and replacement total (qty x each) per line, plain-word reasons in place of blank prices, links that read "View at <store>", three font sizes, landscape fit-to-width with repeated header and "Page n of N" footer on every sheet, import flags stated once at the foot of Line notes with counts, Evidence notes cut at the first semicolon and file asides removed. Still open: Evidence text comes from documents.csv notes, so a filing remark written before the first semicolon (D01 "shown in Russian") still reaches the reader; store listing titles are shown as the store wrote them, duplicated words and dashes included.
+
 ## Writing style for anything Jason reads or publishes
 
 No em dashes or en dashes; use commas, colons, semicolons, parentheses or separate sentences. Avoid stock AI vocabulary (delve, leverage, seamless, robust as decoration, crucial, pivotal, unlock, elevate, landscape, navigate, testament, tapestry). No "not just X, it's Y" constructions, no summary closers. Commit as `Jason Wold <281243501+woadi-vector@users.noreply.github.com>`.

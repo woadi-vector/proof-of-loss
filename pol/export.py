@@ -80,11 +80,22 @@ class Workbook:
     inventory: list[list]
     documents: list[list]
     summary: list[list]
+    columns: list[str] | None = None
+    details: list[dict] | None = None   # one per line, structured, for the readable layout
+    evidence: list[dict] | None = None  # one per document or photo
+    facts: dict | None = None           # totals and settings for the readable summary
+
+    def inventory_columns(self) -> list[str]:
+        return self.columns or INVENTORY_COLUMNS
 
 
 def build_rows(claim: ImportResult, reg: EvidenceRegister, support: list[SupportResult],
                comps: dict[str, list[Comparable]] | None = None, currency: str = "CAD",
-               region: str | None = "CA", as_of: date | None = None) -> Workbook:
+               region: str | None = "CA", as_of: date | None = None,
+               tax_rate: float = 0.0, tax_label: str = "tax") -> Workbook:
+    """tax_rate (e.g. 0.13): listing prices are before tax, so the sales tax a
+    replacement would cost is added as two extra columns and a Summary line, never
+    folded into the listing prices themselves."""
     as_of = as_of or date.today()
     comps = comps or {}
     sup = {s.line_id: s for s in support}
@@ -93,6 +104,7 @@ def build_rows(claim: ImportResult, reg: EvidenceRegister, support: list[Support
         issues.setdefault(i.line_id, []).append(i.message)
 
     inv: list[list] = []
+    details: list[dict] = []
     priced_total = 0.0
     for il in claim.lines:
         ln = il.line
@@ -124,6 +136,18 @@ def build_rows(claim: ImportResult, reg: EvidenceRegister, support: list[Support
             ", ".join(f"{p.report} #{p.photo}" for p in photos),
             ", ".join(s.ownership) if s else "", ", ".join(s.value) if s else "",
             s.status if s else "", "; ".join(notes)])
+        details.append({
+            "line": ln.line_id, "room": ln.room, "item": ln.description, "brand": il.brand,
+            "qty": ln.quantity or 1, "age": age, "claimed_total": claimed_total,
+            "replacement_each": pr.replacement_cost if pr and pr.replacement_cost is not None else None,
+            "sources": list(pr.sources) if pr else [], "status": s.status if s else "",
+            "ownership": list(s.ownership) if s else [], "value": list(s.value) if s else [],
+            "photos": [p.ref for p in photos], "missing": list(s.missing) if s else [],
+            "gift": il.acquired == "gift", "notes": notes})
+        if tax_rate:
+            rc = pr.replacement_cost if pr and pr.replacement_cost is not None else None
+            inv[-1] += [round(rc * tax_rate, 2) if rc is not None else "",
+                        round(rc * (1 + tax_rate), 2) if rc is not None else ""]
 
     docs: list[list] = []
     for d in reg.documents:
@@ -145,6 +169,17 @@ def build_rows(claim: ImportResult, reg: EvidenceRegister, support: list[Support
         ["Difference (lines minus stated)", claim.gap if claim.gap is not None else ""],
         ["Replacement cost, priced lines only", round(priced_total, 2)],
         ["Lines priced from listings", sum(1 for r in inv if r[9] != "")],
+    ]
+    if tax_rate:
+        summ += [
+            [f"Replacement cost with {tax_label} ({tax_rate * 100:g}%), priced lines only",
+             round(priced_total * (1 + tax_rate), 2)],
+            [f"About {tax_label}", f"Listing prices are before tax. {tax_label} at {tax_rate * 100:g}% is added "
+             "in the last two Inventory columns because sales tax is part of what a replacement costs. "
+             "Claimed amounts are as the claimant listed them, since some of those already included tax, "
+             f"except where a line's note says {tax_label} was added to it."],
+        ]
+    summ += [
         ["", ""],
         ["Support", "Lines / Claimed"],
     ]
@@ -154,13 +189,21 @@ def build_rows(claim: ImportResult, reg: EvidenceRegister, support: list[Support
              ["How to read", "Supported: ownership and value documented. Partial: one of the two. "
               "Unsupported: neither. Photos show an item was present; they do not prove price. "
               "Notes on each line say what is missing."]]
-    return Workbook(inv, docs, summ)
+    cols = INVENTORY_COLUMNS + ([f"{tax_label} on replacement, each", f"Replacement cost each with {tax_label}"]
+                                if tax_rate else [])
+    evidence = [{"ref": d.doc_id, "kind": "document", "type": d.doc_type, "file": d.file,
+                 "proves": sorted(d.proves), "lines": list(d.lines), "note": d.note} for d in reg.documents]
+    evidence += [{"ref": p.ref, "kind": "photo", "type": "photo", "file": p.report,
+                  "proves": ["presence"], "lines": list(p.lines), "note": p.visible} for p in reg.photos]
+    facts = {"as_of": as_of, "currency": currency, "stated_total": claim.stated_total,
+             "tax_rate": tax_rate, "tax_label": tax_label}
+    return Workbook(inv, docs, summ, cols, details, evidence, facts)
 
 
 def write_csv(wb: Workbook, out_dir: Path) -> list[Path]:
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = []
-    for name, header, rows in (("inventory.csv", INVENTORY_COLUMNS, wb.inventory),
+    for name, header, rows in (("inventory.csv", wb.inventory_columns(), wb.inventory),
                                ("documents.csv", DOCUMENT_COLUMNS, wb.documents)):
         p = out_dir / name
         with open(p, "w", newline="", encoding="utf-8") as f:
@@ -188,11 +231,12 @@ def write_xlsx(wb: Workbook, path: Path, currency: str = "CAD") -> Path:
         r[1].alignment = Alignment(wrap_text=True, vertical="top")
 
     inv = x.create_sheet("Inventory")
-    inv.append(INVENTORY_COLUMNS)
+    cols = wb.inventory_columns()
+    inv.append(cols)
     for row in wb.inventory:
         inv.append(row)
     n = len(wb.inventory)
-    inv.append(["Total", "", "", "", "", "", "", "", f"=SUM(I2:I{n + 1})", "", "", "", "", "", "", ""])
+    inv.append(["Total", "", "", "", "", "", "", "", f"=SUM(I2:I{n + 1})"] + [""] * (len(cols) - 9))
     fills = {"supported": "C6EFCE", "partial": "FFEB9C", "unsupported": "FFC7CE"}
     for c in inv[1]:
         c.font = Font(bold=True)
@@ -200,13 +244,14 @@ def write_xlsx(wb: Workbook, path: Path, currency: str = "CAD") -> Path:
         st = inv.cell(r, 16).value
         if st in fills:
             inv.cell(r, 16).fill = PatternFill("solid", fgColor=fills[st])
-        for col in (8, 9, 10, 11):
+        for col in (8, 9, 10, 11) + tuple(range(len(INVENTORY_COLUMNS) + 1, len(cols) + 1)):
             inv.cell(r, col).number_format = '#,##0.00'
         for col in (12, 17):
             inv.cell(r, col).alignment = Alignment(wrap_text=True, vertical="top")
     inv.cell(n + 2, 1).font = Font(bold=True)
     inv.cell(n + 2, 9).number_format = '#,##0.00'
     widths = [6, 18, 30, 16, 14, 5, 8, 12, 12, 14, 14, 60, 26, 16, 16, 12, 60]
+    widths += [14] * (len(cols) - len(widths))
     for i, w in enumerate(widths, 1):
         inv.column_dimensions[get_column_letter(i)].width = w
     inv.freeze_panes = "B2"
